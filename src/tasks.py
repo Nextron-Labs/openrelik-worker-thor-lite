@@ -152,10 +152,21 @@ def command(
                 self.send_event("task-progress", data=None)
                 time.sleep(progress_update_interval_in_s)
 
+    # THOR exits 0 after a complete scan (findings don't change that), 1 on errors
+    # (license, flags, timeout, interrupt), 2 on crashes; negative = killed by signal.
+    if proc.returncode != 0:
+        errors = []
+        if os.path.exists(txt_log.path):  # with --silent, the reason is only in the TXT log
+            with open(txt_log.path, errors="replace") as fh:
+                errors = [line.strip() for line in fh if "THOR: Error:" in line][-3:]
+        raise RuntimeError(
+            f"Thor Lite failed with exit code {proc.returncode}: {' '.join(errors) or 'see worker logs'}"
+        )
+
     # Populate the list of resulting output files.
     logger.debug(f"Collecting output files for {TASK_NAME}")
     for output_file in [html_output, json_log, txt_log]:
-        if os.stat(output_file.path).st_size > 0:
+        if os.path.exists(output_file.path) and os.stat(output_file.path).st_size > 0:
             output_files.append(output_file.to_dict())
 
     logger.info(f"Finished {TASK_NAME} for workflow {workflow_id}")

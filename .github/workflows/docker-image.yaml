@@ -7,6 +7,8 @@ on:
   push:
     branches:
       - main
+  # Build and test PRs, but don't push (see the push and attestation steps).
+  pull_request:
   workflow_dispatch:
 
 # Defines two custom environment variables for the workflow. These are used for the Container registry domain, and a name for the Docker image that this workflow builds.
@@ -25,9 +27,14 @@ jobs:
       attestations: write
       id-token: write
       # 
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Uses the `docker/login-action` action to log in to the Container registry registry using the account and password that will publish the packages. Once published, the packages are scoped to the account defined here.
       - name: Log in to the Container registry
         uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
@@ -43,9 +50,48 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=ref,event=tag
+            type=raw,value={{date 'YYYY.MM.DD'}},enable=${{ github.event_name != 'release' }}
       - name: Make repository name lowercase for use as a Docker image tag
         run: |
           echo "IMAGE_NAME_LOWER=${GITHUB_REPOSITORY,,}" >> "${GITHUB_ENV}"
+      # Build locally first and test it; the push below reuses the layer cache.
+      - name: Build Docker image for tests
+        uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
+        with:
+          context: .
+          load: true
+          tags: worker:test
+          labels: ${{ steps.meta.outputs.labels }}
+      # Start the worker like OpenRelik does (celery on redis) and check that the task gets registered.
+      - name: Test worker registration
+        env:
+          THOR_LICENSE: ${{ secrets.THOR_LICENSE }}
+        run: |
+          docker run -d --name worker --network host -e REDIS_URL=redis://localhost:6379/0 -e THOR_LICENSE worker:test
+          for i in $(seq 30); do
+            docker exec worker celery --app=src.tasks inspect registered 2>/dev/null \
+              | grep -q openrelik-worker-thor-lite.tasks.thor-lite && exit 0
+            sleep 2
+          done
+          docker logs worker; exit 1
+      # End-to-end: dispatch a task through redis, scan an EICAR file, expect reports. Needs a license.
+      - name: Test scan
+        env:
+          HAS_LICENSE: ${{ secrets.THOR_LICENSE != '' }}
+        run: |
+          [ "$HAS_LICENSE" = true ] || { echo "THOR_LICENSE not set, skipping"; exit 0; }
+          docker exec worker sh -c 'mkdir -p /tmp/in /tmp/out && printf "%s" "X5O!P%@AP[4\PZX54(P^)7CC)7}\$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!\$H+H*" > /tmp/in/eicar.com'
+          docker exec worker python -c '
+          import base64, json
+          from src.tasks import command
+          r = command.delay(input_files=[{"path": "/tmp/in/eicar.com"}], output_path="/tmp/out", workflow_id="ci")
+          res = json.loads(base64.b64decode(r.get(timeout=900)))
+          print(json.dumps(res, indent=2))
+          assert any(f["data_type"].endswith("html_report") for f in res["output_files"]), "no HTML report, check the TXT log"
+          '
+      - name: Worker logs
+        if: always()
+        run: docker logs worker || true
       # This step uses the `docker/build-push-action` action to build the image, based on your repository's `Dockerfile`. If the build succeeds, it pushes the image to GitHub Packages.
       # It uses the `context` parameter to define the build's context as the set of files located in the specified path. For more information, see "[Usage](https://github.com/docker/build-push-action#usage)" in the README of the `docker/build-push-action` repository.
       # It uses the `tags` and `labels` parameters to tag and label the image with the output from the "meta" step.
@@ -54,7 +100,7 @@ jobs:
         uses: docker/build-push-action@f2a1d5e99d037542a71f64918e516c093c6f3fc4
         with:
           context: .
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LOWER }}:latest
             ${{ steps.meta.outputs.tags }}
@@ -63,7 +109,8 @@ jobs:
       
       # This step generates an artifact attestation for the image, which is an unforgeable statement about where and how it was built. It increases supply chain security for people who consume the image. For more information, see "[Attestation](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds)." 
       - name: Generate artifact attestation
-        uses: actions/attest-build-provenance@v1
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@ef244123eb79f2f7a7e75d99086184180e6d0018 # v1.4.4
         with:
           subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME}}
           subject-digest: ${{ steps.push.outputs.digest }}
