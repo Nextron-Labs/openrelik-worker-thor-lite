@@ -7,6 +7,9 @@ on:
   push:
     branches:
       - main
+  # Weekly rebuild for fresh THOR Lite signatures and base image patches.
+  schedule:
+    - cron: "0 3 * * 0" # Sundays 03:00 UTC
   # Build and test PRs, but don't push (see the push and attestation steps).
   pull_request:
   workflow_dispatch:
