@@ -21,7 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Install THOR Lite
 # ----------------------------------------------------------------------
 WORKDIR /thor-lite
-RUN curl -o thorlite-linux.zip "https://update1.nextron-systems.com/getupdate.php?product=thor10lite-linux&dev=1" \
+RUN curl -o thorlite-linux.zip "https://update1.nextron-systems.com/api/v2/products/download?product=thor-lite-linux&with=signatures-thor-lite" \
     && unzip thorlite-linux.zip \
     && rm thorlite-linux.zip \
     && chmod +x thor-lite-linux-64
@@ -40,7 +40,7 @@ WORKDIR /openrelik
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 # Copy poetry toml and install dependencies
-COPY uv.lock pyproject.toml .
+COPY uv.lock pyproject.toml .python-version ./
 
 # Install the project's dependencies using the lockfile and settings
 RUN uv sync --locked --no-install-project --no-dev
